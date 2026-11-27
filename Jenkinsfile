@@ -1,9 +1,29 @@
+
 pipeline {
 
     agent any
 
+    options {
+        timestamps()
+        timeout(time: 20, unit: 'MINUTES')
+    }
+
     environment {
+
         DOCKER_IMAGE = 'deepak2222002/api-gateway:1.0'
+
+        CONTAINER_NAME = 'api-gateway'
+
+        DOCKER_NETWORK = 'db-network'
+
+        APP_PORT = '8090'
+        HOST_PORT = '8090'
+
+        AUTH_SERVICE_URL = 'http://auth-service:8091'
+
+        USER_SERVICE_URL = 'http://user-service:8092'
+
+        USER_ACTIVATION_SERVICE_URL = 'http://user-activation-service:8094'
     }
 
     stages {
@@ -16,13 +36,17 @@ pipeline {
 
         stage('Build JAR') {
             steps {
-                sh 'mvn clean package -DskipTests'
+                sh '''
+                    mvn clean package -DskipTests
+                '''
             }
         }
 
         stage('Docker Build') {
             steps {
-                sh 'docker build -t $DOCKER_IMAGE .'
+                sh '''
+                    docker build -t "$DOCKER_IMAGE" .
+                '''
             }
         }
 
@@ -35,7 +59,10 @@ pipeline {
                         passwordVariable: 'DOCKER_PASSWORD'
                     )
                 ]) {
+
                     sh '''
+                        set +x
+
                         echo "$DOCKER_PASSWORD" | docker login \
                             -u "$DOCKER_USERNAME" \
                             --password-stdin
@@ -48,10 +75,26 @@ pipeline {
             }
         }
 
-        stage('Deploy to Kubernetes') {
+        stage('Deploy API Gateway') {
             steps {
                 sh '''
-                    kubectl apply -f k8s/api-gateway.yaml
+                    docker pull "$DOCKER_IMAGE"
+
+                    docker rm -f "$CONTAINER_NAME" || true
+
+                    docker network inspect "$DOCKER_NETWORK" \
+                        >/dev/null 2>&1 || \
+                    docker network create "$DOCKER_NETWORK"
+
+                    docker run -d \
+                        --name "$CONTAINER_NAME" \
+                        --restart unless-stopped \
+                        --network "$DOCKER_NETWORK" \
+                        -p "$HOST_PORT:$APP_PORT" \
+                        -e AUTH_SERVICE_URL="$AUTH_SERVICE_URL" \
+                        -e USER_SERVICE_URL="$USER_SERVICE_URL" \
+                        -e USER_ACTIVATION_SERVICE_URL="$USER_ACTIVATION_SERVICE_URL" \
+                        "$DOCKER_IMAGE"
                 '''
             }
         }
@@ -59,11 +102,44 @@ pipeline {
         stage('Verify Deployment') {
             steps {
                 sh '''
-                    kubectl rollout status deployment/api-gateway
-                    kubectl get pods
-                    kubectl get service api-gateway
+                    echo "Checking API Gateway container..."
+
+                    docker ps --filter "name=$CONTAINER_NAME"
+
+                    sleep 10
+
+                    docker inspect \
+                        -f '{{.State.Status}}' "$CONTAINER_NAME"
+
+                    echo "API Gateway logs:"
+                    docker logs --tail 50 "$CONTAINER_NAME"
+
+                    echo "Checking service configurations:"
+
+                    docker exec "$CONTAINER_NAME" printenv AUTH_SERVICE_URL
+                    docker exec "$CONTAINER_NAME" printenv USER_SERVICE_URL
+                    docker exec "$CONTAINER_NAME" printenv USER_ACTIVATION_SERVICE_URL
                 '''
             }
+        }
+    }
+
+    post {
+
+        success {
+            echo 'API Gateway deployed successfully!'
+            echo 'API Gateway Port: 8090'
+            echo 'Auth Service: auth-service:8091'
+            echo 'User Service: user-service:8092'
+            echo 'User Activation Service: user-activation-service:8094'
+        }
+
+        failure {
+            echo 'API Gateway deployment failed!'
+        }
+
+        always {
+            echo 'API Gateway pipeline completed.'
         }
     }
 }
