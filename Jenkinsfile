@@ -11,9 +11,7 @@ pipeline {
     environment {
 
         DOCKER_IMAGE = 'deepak2222002/api-gateway:1.0'
-
         CONTAINER_NAME = 'api-gateway'
-
         DOCKER_NETWORK = 'db-network'
 
         APP_PORT = '8090'
